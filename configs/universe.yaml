@@ -1,0 +1,156 @@
+# lendstats universe definition.
+#
+# Markets are pinned by DefiLlama pool UUID and protocol slug. Nothing is discovered
+# at runtime, so a metric cannot silently change because something was renamed or
+# re-ranked upstream.
+#
+# Finding a pool_id:   open the pool on https://defillama.com/yields, the UUID is in
+#                      the URL. Or GET https://yields.llama.fi/pools once by hand and
+#                      grep for your project/chain/symbol.
+# Finding a slug:      the {slug} in https://defillama.com/protocol/{slug}.
+# Chain spelling:      must match the key inside chainTvls exactly. Case-sensitive.
+#
+# reserve_model drives the granularity flag on every utilisation-derived metric:
+#   single    one shared reserve per asset per chain (Aave, Compound, Fluid)
+#             -> granularity="pool", is_approximation=false
+#   isolated  per-market vaults (Morpho Blue, Euler v2). The protocol-level
+#             reconstruction aggregates every isolated market sharing this
+#             protocol x chain x asset, so it is COARSER than the vault you pinned
+#             -> granularity="protocol_chain_asset_aggregate", is_approximation=true
+#
+# Verify these IDs before relying on them: pools are occasionally superseded when a
+# protocol deploys a new instance, and a stale UUID will simply stop updating.
+
+markets:
+  # ---------------------------------------------------------------- single reserve
+  - key: aave-v3-usdc-ethereum
+    pool_id: "aa70268e-4b52-42bf-a116-608b370f9501"
+    protocol_slug: "aave-v3"
+    chain: "Ethereum"
+    asset: "USDC"
+    reserve_model: "single"
+    notes: "Aave v3 Ethereum Core instance, USDC reserve."
+
+  - key: aave-v3-usdc-arbitrum
+    pool_id: "d9fa8e14-0447-4207-9ae8-7810199dfa1f"
+    protocol_slug: "aave-v3"
+    chain: "Arbitrum"
+    asset: "USDC"
+    reserve_model: "single"
+
+  - key: aave-v3-usdc-base
+    pool_id: "7e0661bf-8cf3-45e6-9424-31916d4c7b84"
+    protocol_slug: "aave-v3"
+    chain: "Base"
+    asset: "USDC"
+    reserve_model: "single"
+
+  - key: compound-v3-usdc-ethereum
+    pool_id: "7da72d09-56ca-4ec5-a45f-59114353e487"
+    protocol_slug: "compound-v3"
+    chain: "Ethereum"
+    asset: "USDC"
+    reserve_model: "single"
+    notes: >
+      Compound v3 is a single-base-asset comet. Its supply-side chainTvls section is
+      dominated by collateral, so the USDC token slice is the right one to read.
+
+  - key: fluid-usdc-ethereum
+    pool_id: "4438dabc-7f0c-430b-8136-2722711ae663"
+    protocol_slug: "fluid-lending"
+    chain: "Ethereum"
+    asset: "USDC"
+    reserve_model: "single"
+
+  # --------------------------------------------------------------- isolated markets
+  # Everything utilisation-derived for these two is a protocol-wide aggregate.
+  # Read the granularity column in describe() before quoting any of it.
+  - key: morpho-blue-steakusdc-ethereum
+    pool_id: "931ea9be-5f4d-428e-beaf-205fc5b4e2b5"
+    protocol_slug: "morpho-blue"
+    chain: "Ethereum"
+    asset: "USDC"
+    reserve_model: "isolated"
+    notes: >
+      Steakhouse USDC vault. The vault allocates across several isolated Morpho Blue
+      markets; the reconstructed utilisation covers every USDC market on Morpho Blue
+      Ethereum, not this vault. Yield and liquidity statistics are still pool-level.
+
+  - key: euler-v2-usdc-ethereum
+    pool_id: "31a0cd94-b781-4e0d-a9f1-1702bc2c238f"
+    protocol_slug: "euler-v2"
+    chain: "Ethereum"
+    asset: "USDC"
+    reserve_model: "isolated"
+    notes: "EVK vault eUSDC-70. Same aggregate-utilisation caveat as Morpho Blue."
+
+# Denominations the library will accept. Stablecoins only: there is no price feed and
+# every series is assumed to arrive already USD-valued. Adding a volatile asset here
+# would silently invalidate that assumption.
+allowed_assets: ["USDC", "USDT", "DAI", "USDS", "GHO", "PYUSD", "FRAX"]
+
+panel:
+  # DefiLlama publishes APY, so "apy" is the correct reading. Switch to "apr" only if
+  # you know your source quotes a simple annual rate.
+  compounding: "apy"
+  # Runs of missing days longer than this become NaN and are recorded as gaps.
+  # Never interpolated.
+  max_staleness_days: 3
+  # An APY observation more than this many scaled MADs from a 30-day rolling median
+  # is flagged as a suspected artifact. Flagged points are never dropped silently;
+  # headline metrics are reported both with and without them.
+  mad_threshold: 8.0
+  mad_window: 30
+  utilisation_thresholds: [0.90, 0.95, 0.98]
+  coverage_thresholds: [0.25, 0.50, 1.00]
+
+http:
+  timeout_s: 30.0
+  max_attempts: 5
+  backoff_initial_s: 1.0
+  backoff_max_s: 30.0
+  # Client-side pacing so a cold run over the whole universe does not trip the
+  # public rate limit. These endpoints are free; be a good citizen.
+  min_interval_s: 0.25
+
+cache:
+  directory: "~/.cache/lendstats"
+  enabled: true
+  # null means never expire, which is what you want for reproducible runs.
+  ttl_hours: null
+  # true guarantees no socket is opened; a cache miss then raises CacheMissError.
+  offline: false
+
+# ---------------------------------------------------------------------------------
+# Labelled historical windows for pre / during / post comparison.
+#
+# THESE ARE A CONVENIENCE, NOT AN AUTHORITATIVE EVENT TAXONOMY. The boundaries are
+# judgement calls and the list is not exhaustive. Edit them. Delete them. Add your
+# own. Nothing in the library treats these as special.
+# ---------------------------------------------------------------------------------
+stress_windows:
+  - key: usdc_depeg_2023_03
+    label: "USDC depeg (SVB failure)"
+    start: 2023-03-10
+    end: 2023-03-13
+    pad_days: 21
+    notes: >
+      USDC traded as low as ~0.87 after Circle disclosed SVB exposure. Lending
+      markets saw utilisation spikes and large rate moves. Note that lendstats has
+      no price feed, so the depeg itself is invisible here - only its effect on
+      rates, utilisation and TVL is measured.
+
+  - key: rate_normalisation_2023_h2
+    label: "Post-depeg rate normalisation"
+    start: 2023-07-01
+    end: 2023-09-30
+    pad_days: 45
+
+  - key: yield_spike_2024_03
+    label: "Basis-trade borrow demand spike"
+    start: 2024-03-01
+    end: 2024-03-31
+    pad_days: 30
+    notes: >
+      Elevated perp funding drove stablecoin borrowing demand and pushed supply
+      rates well above their trailing means across several venues.

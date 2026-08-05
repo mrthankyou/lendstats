@@ -1,0 +1,46 @@
+# Install with: pre-commit install
+#
+# Ruff runs first (it fixes), then the format check, then the type check. The test
+# suite is deliberately NOT a pre-commit hook: it is fast enough for CI but slow
+# enough that running it on every commit teaches people to use --no-verify.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.5.7
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: check-yaml
+      - id: check-toml
+      - id: check-added-large-files
+        # The frozen fixtures are ~600 KB each; anything larger is a mistake.
+        args: [--maxkb=1024]
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-merge-conflict
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.11.1
+    hooks:
+      - id: mypy
+        args: [--strict]
+        files: ^src/
+        additional_dependencies:
+          - pandas-stubs
+          - types-PyYAML
+          - pydantic>=2.7
+          - httpx
+          - tenacity
+
+  - repo: local
+    hooks:
+      - id: api-docs
+        name: docs/api.md is up to date
+        entry: python scripts/gen_api_docs.py
+        language: system
+        pass_filenames: false
+        files: ^src/lendstats/
