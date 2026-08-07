@@ -449,6 +449,98 @@ class TailAccessor(_Accessor):
             f"unknown field {field!r}; expected 'realized_yield', 'tvl' or 'utilisation'"
         )
 
+    def _influence_series(self, field: str) -> tuple[pd.Series[float], str]:
+        data = self.pool.data
+        if field == "apy_change":
+            return data.apy_base.diff(), "decimal_apy"
+        if field == "log_return":
+            return log_returns(data.nav_base), "log_growth"
+        if field == "tvl_change":
+            return data.available_usd.pct_change(), "fraction"
+        raise ValueError(
+            f"unknown field {field!r}; expected 'apy_change', 'log_return' or 'tvl_change'"
+        )
+
+    def concentration(self, *, k: int = 10, total: bool = False) -> tl.TopKConcentration:
+        """What share of realised growth was delivered by the best ``k`` days.
+
+        Parameters
+        ----------
+        k
+            Number of best days to aggregate.
+        total
+            Use ``nav_total`` rather than ``nav_base``. Reward-inclusive growth is an
+            upper bound, and it is also the more concentrated series, because
+            emissions arrive in bursts.
+
+        Returns
+        -------
+        TopKConcentration
+            Computed on daily log growth of the NAV index, so ``share`` apportions
+            the pool's whole compounded growth across its days.
+
+        Notes
+        -----
+        Read ``ratio``. A pool whose top 10 days out of 900 carry 30 times their
+        equal share is a pool whose mean daily yield describes no actual day, and
+        whose realised yield over any window that excludes those days is a different
+        number entirely.
+
+        All fields are ``NaN`` if the NAV index ever fell — a share of a total is
+        undefined once contributions can cancel. For ``nav_base`` that requires a
+        negative quoted APY, which is rare but does occur in the source data.
+        """
+        nav = self.pool.data.nav_total if total else self.pool.data.nav_base
+        return tl.top_k_concentration(log_returns(nav), k=k, units="log_growth")
+
+    def concentration_table(
+        self,
+        *,
+        ks: tuple[int, ...] = tl.DEFAULT_TOP_K,
+        total: bool = False,
+    ) -> pd.DataFrame:
+        """:meth:`concentration` at several ``k`` values.
+
+        See :func:`~lendstats.metrics.tail.top_k_table`.
+        """
+        nav = self.pool.data.nav_total if total else self.pool.data.nav_base
+        return tl.top_k_table(log_returns(nav), ks=ks, units="log_growth")
+
+    def extreme_influence(
+        self,
+        *,
+        field: str = "apy_change",
+        statistic: tl.StatisticName = "std",
+        k: int = 1,
+    ) -> tl.ExtremeInfluence:
+        """How much of a statistic is the doing of its ``k`` most extreme days.
+
+        Parameters
+        ----------
+        field
+            ``"apy_change"`` (daily change in base APY — the series whose dispersion
+            *is* rate volatility), ``"log_return"`` (daily NAV log growth) or
+            ``"tvl_change"`` (daily fractional change in available liquidity).
+        statistic
+            ``"std"``, ``"mean"`` or ``"sum"``.
+        k
+            Number of extreme days to delete.
+
+        Returns
+        -------
+        ExtremeInfluence
+
+        Notes
+        -----
+        The default pairing answers the question worth asking about every volatility
+        number this library reports: *is this the series, or is this one day?* A
+        ``relative`` of ``-0.5`` says half the rate volatility is a single date —
+        check that date against :meth:`QualityAccessor.outliers` before quoting the
+        volatility, because a data artifact and a real rate spike look identical here.
+        """
+        series, units = self._influence_series(field)
+        return tl.extreme_influence(series, statistic=statistic, k=k, direction="abs", units=units)
+
 
 class StatsAccessor(_Accessor):
     """Plain descriptive statistics on any column. See :mod:`lendstats.metrics.descriptive`.
@@ -844,6 +936,11 @@ class PoolStats:
             out[f"fwd_yield_30d_var_{label}"] = as_float(row["var"])
             out[f"fwd_yield_30d_cvar_{label}"] = as_float(row["cvar"])
             out[f"fwd_yield_30d_n_tail_{label}"] = as_int(row["n_tail"])
+        concentration = self.tail.concentration(k=10)
+        out["growth_top10_share"] = concentration.share
+        out["growth_top10_ratio"] = concentration.ratio
+        influence = self.tail.extreme_influence(field="apy_change", statistic="std", k=1)
+        out["rate_vol_worst_day_influence"] = influence.relative
         return out
 
     def _describe_crosssection(self) -> dict[str, Any]:

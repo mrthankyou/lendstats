@@ -23,3 +23,6 @@ summary.parquet
 
 # The parquet cache defaults to ~/.cache/lendstats, but do not commit a local one.
 .cache/
+
+# Local-only notes
+docs/fat_tails.md

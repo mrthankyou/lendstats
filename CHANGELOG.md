@@ -11,6 +11,20 @@ change and will bump the major (or, pre-1.0, the minor) version.
 
 ### Added
 
+- **`tail.top_k_concentration`** and **`tail.top_k_table`** — what share of a total
+  came from its largest `k` contributions, against the `k / n` share equal days would
+  hold. Returns a `TopKConcentration` whose `ratio` is the headline. Requires
+  non-negative contributions and returns `NaN` otherwise, because a share of a total
+  is undefined once the parts can cancel. Reachable as `pool.tail.concentration(k=10)`
+  and `pool.tail.concentration_table()`, computed on daily NAV log growth.
+- **`tail.extreme_influence`** — recomputes a statistic with the `k` most extreme
+  observations deleted, reporting `relative = (reduced - full) / abs(full)`. A
+  tail-restricted jackknife: it answers "how much of this number is one day?".
+  Accepts `"mean"`, `"std"`, `"sum"` or any callable, and selects by `"abs"`, `"max"`
+  or `"min"`. Reachable as `pool.tail.extreme_influence(...)` over `apy_change`,
+  `log_return` or `tvl_change`.
+- **Three new `describe()` columns** in the `tail` family: `growth_top10_share`,
+  `growth_top10_ratio`, and `rate_vol_worst_day_influence`.
 - **`metrics/descriptive.py`** — plain moments and quantiles for any series:
   `mean`, `variance`, `standard_deviation`, `standard_error`, and `describe_series`
   returning a `DescriptiveStats` with quantiles, IQR, skewness and excess kurtosis.

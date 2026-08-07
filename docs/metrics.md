@@ -194,6 +194,21 @@ Returns orientation throughout: larger is better, losses are negative,
 | `slice_periods` | disjoint pre / during / post around a labelled window | dates | given | Stress comparison scaffolding | The window boundaries are your judgement; the shipped set is **not authoritative** |
 | `PoolPanel.stress.compare` | every family recomputed per period | frame | per window | Order-of-magnitude change across an episode | Short periods ⇒ wide sampling error; trailing stats shorter than their window return `NaN` |
 
+### Concentration and influence
+
+Not in returns orientation, and not estimates of anything: both are exact arithmetic
+on the observed sample, so they do not degrade as the tail gets fatter. They answer
+*how much of this number is one day's doing* rather than *how bad is the tail*.
+
+| Metric | Formula | Units | Window | Interpretation | Failure modes |
+|---|---|---|---|---|---|
+| `top_k_concentration.share` | `sum(largest k) / sum(x)` | fraction | any | Share of the total supplied by the best `k` days | Requires **non-negative** contributions; `NaN` on mixed signs or a non-positive total, because a share is undefined once parts cancel |
+| `top_k_concentration.ratio` | `share / (k/n)` | dimensionless | any | **The headline.** 1.0 = days are interchangeable; 10.0 = the top `k` carry ten times their equal share, so the mean describes no actual day | In-sample and period-dependent; says nothing about whether the concentration persists |
+| `top_k_table` | `share`/`ratio` across several `k` | mixed | any | Read down the column: a steep climb then a flattening means the total has few authors | `dates` omitted — call `top_k_concentration` for the one `k` you care about |
+| `PoolStats.tail.concentration` | the above on `log_returns(nav_base)` | `log_growth` | any | How concentrated the pool's compounded growth is | `NaN` if the NAV index ever fell (requires a negative quoted APY — rare, but present in source data) |
+| `extreme_influence.relative` | `(S(x minus top k) − S(x)) / abs(S(x))` | dimensionless | any | **The headline.** `−0.42` = deleting those days cuts the statistic by 42%, so 42% of it was their doing | Deletion always shrinks a dispersion statistic by roughly `k/n` on its own — read the magnitude, not the sign |
+| `PoolStats.tail.extreme_influence` | the above on `apy_change` / `log_return` / `tvl_change` | as field | any | Is this volatility the series, or is it one day? | Cannot see a large day that has not happened yet; a young pool looks robust for that reason. Check `dropped_dates` against `quality.outliers()` — an artifact and a real spike look identical |
+
 ---
 
 ## 8. Cross-section (`lendstats.metrics.crosssection`)
@@ -245,7 +260,7 @@ There is deliberately **no single `usable` flag** — see
 | `composition` | `reward_share_current`, `reward_share_mean`, `reward_share_trend_per_day`, `reward_days_positive`, `emission_half_life_days`, `emission_decay_r_squared`, `emission_fit_reliable`, `emission_note`, `base_floor_p05`, `base_floor_p25`, `base_floor_p50`, `base_apy_current` |
 | `utilization` **G** | `utilisation_current`, `utilisation_mean`, `utilisation_p05`, `utilisation_p50`, `utilisation_p95`, `utilisation_max`, `utilisation_change_std`, `utilisation_apy_pearson`, `utilisation_apy_spearman`, `utilisation_apy_rolling90_min`, `utilisation_spikes_95_n`, `utilisation_spikes_95_median_days`, `utilisation_spikes_95_max_days`, `utilisation_frac_above_9`, `utilisation_longest_run_above_9`, `utilisation_frac_above_95`, `utilisation_longest_run_above_95`, `utilisation_frac_above_98`, `utilisation_longest_run_above_98` |
 | `liquidity` | `available_usd_current`, `available_usd_min`, `available_usd_min_date`, `available_usd_p05`, `available_usd_p50`, `tvl_growth_30d`, `tvl_growth_365d`, `tvl_max_drawdown`, `tvl_worst_1d_outflow`, `tvl_worst_7d_outflow`, `reflexivity_contemporaneous`, `reflexivity_direction`; with `notional_usd`: `position_notional_usd`, `position_coverage_current`, `position_coverage_p95`, `position_coverage_max`, `position_days_above_0.25`, `position_days_above_0.5`, `position_days_above_1` |
-| `tail` | `apy_change_var_95`, `apy_change_cvar_95`, `apy_change_var_99`, `apy_change_cvar_99`, `fwd_yield_30d_var_95`, `fwd_yield_30d_cvar_95`, `fwd_yield_30d_n_tail_95`, `fwd_yield_30d_var_99`, `fwd_yield_30d_cvar_99`, `fwd_yield_30d_n_tail_99` |
+| `tail` | `apy_change_var_95`, `apy_change_cvar_95`, `apy_change_var_99`, `apy_change_cvar_99`, `fwd_yield_30d_var_95`, `fwd_yield_30d_cvar_95`, `fwd_yield_30d_n_tail_95`, `fwd_yield_30d_var_99`, `fwd_yield_30d_cvar_99`, `fwd_yield_30d_n_tail_99`, `growth_top10_share`, `growth_top10_ratio`, `rate_vol_worst_day_influence` |
 | `crosssection` | `spread_vs_median_current`, `spread_vs_median_mean`, `spread_fraction_above_median`, `universe_size`, `rank_stability_7d`, `rank_stability_30d`, `rank_stability_90d`, `rank_fragility_current`, `rank_fragility_mean` |
 | Quality (always) | `quality_n_obs`, `quality_coverage`, `quality_first_obs`, `quality_last_obs`, `quality_stale_days`, `quality_n_gaps`, `quality_max_gap_days`, `quality_n_outliers`, `note` |
 

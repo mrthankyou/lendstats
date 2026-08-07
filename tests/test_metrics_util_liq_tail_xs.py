@@ -23,11 +23,14 @@ from lendstats.metrics.liquidity import (
     tvl_dynamics,
 )
 from lendstats.metrics.tail import (
+    extreme_influence,
     historical_cvar,
     historical_var,
     slice_periods,
     tail_risk,
     tail_table,
+    top_k_concentration,
+    top_k_table,
     worst_windows,
 )
 from lendstats.metrics.utilization import (
@@ -268,6 +271,132 @@ def test_slice_periods_are_disjoint_and_contiguous() -> None:
     assert slices.pre == (pd.Timestamp("2024-03-03"), pd.Timestamp("2024-03-09"))
     assert slices.during == (pd.Timestamp("2024-03-10"), pd.Timestamp("2024-03-13"))
     assert slices.post == (pd.Timestamp("2024-03-14"), pd.Timestamp("2024-03-20"))
+
+
+# ------------------------------------------------------- concentration / influence
+
+
+def test_uniform_series_has_ratio_one() -> None:
+    """Interchangeable days hold exactly their equal share, by construction."""
+    flat = pd.Series([0.001] * 100, index=_index(100))
+    result = top_k_concentration(flat, k=10)
+    assert result.share == pytest.approx(0.10)
+    assert result.expected_share == pytest.approx(0.10)
+    assert result.ratio == pytest.approx(1.0)
+    assert result.total == pytest.approx(0.1)
+
+
+def test_single_spike_carries_the_whole_total() -> None:
+    spiky = pd.Series([0.0] * 99 + [1.0], index=_index(100))
+    result = top_k_concentration(spiky, k=1)
+    assert result.share == pytest.approx(1.0)
+    assert result.ratio == pytest.approx(100.0)
+    assert result.dates == (pd.Timestamp("2024-01-01") + pd.Timedelta(days=99),)
+
+
+def test_concentration_is_nan_on_mixed_signs() -> None:
+    """A share of a total is undefined once the parts can cancel."""
+    mixed = pd.Series([1.0, -1.0, 2.0, 3.0], index=_index(4))
+    result = top_k_concentration(mixed, k=2)
+    assert np.isnan(result.share)
+    assert np.isnan(result.ratio)
+    assert result.dates == ()
+    assert result.n_obs == 4
+
+
+def test_concentration_is_nan_on_a_zero_total() -> None:
+    assert np.isnan(top_k_concentration(pd.Series([0.0] * 10), k=3).share)
+
+
+def test_concentration_clamps_k_and_needs_three_observations() -> None:
+    series = pd.Series([1.0, 2.0, 3.0, 4.0], index=_index(4))
+    assert top_k_concentration(series, k=99).k == 4
+    assert top_k_concentration(series, k=99).share == pytest.approx(1.0)
+    assert np.isnan(top_k_concentration(series, k=0).share)
+    assert np.isnan(top_k_concentration(pd.Series([1.0, 2.0]), k=1).share)
+
+
+def test_share_is_monotone_in_k() -> None:
+    rng = np.random.default_rng(4)
+    series = pd.Series(np.abs(rng.standard_t(3, 500)), index=_index(500))
+    table = top_k_table(series, ks=(1, 5, 10, 20))
+    assert table.index.tolist() == [1, 5, 10, 20]
+    assert table["share"].is_monotonic_increasing
+    assert (table["ratio"] > 1.0).all()
+
+
+def test_fat_tails_concentrate_more_than_thin_ones() -> None:
+    """The whole point: a fat-tailed sample puts more of its total in few days."""
+    rng = np.random.default_rng(7)
+    n = 2000
+    thin = pd.Series(np.abs(rng.normal(size=n)), index=_index(n))
+    fat = pd.Series(np.abs(rng.standard_t(1.5, n)), index=_index(n))
+    assert top_k_concentration(fat, k=10).ratio > top_k_concentration(thin, k=10).ratio
+
+
+def test_extreme_influence_removes_the_largest_by_magnitude() -> None:
+    series = pd.Series([1.0, -1.0, 2.0, -9.0, 1.0, 0.5], index=_index(6))
+    result = extreme_influence(series, statistic="std", k=1)
+    assert result.dropped_values == (-9.0,)
+    assert result.dropped_dates == (pd.Timestamp("2024-01-04"),)
+    assert result.reduced < result.full
+    assert result.delta == pytest.approx(result.reduced - result.full)
+    assert result.relative == pytest.approx(result.delta / abs(result.full))
+    assert result.n_obs == 6
+
+
+def test_extreme_influence_direction_selects_the_right_end() -> None:
+    series = pd.Series([1.0, -9.0, 2.0, 8.0, 1.0, 0.5], index=_index(6))
+    assert extreme_influence(series, direction="abs", k=1).dropped_values == (-9.0,)
+    assert extreme_influence(series, direction="max", k=1).dropped_values == (8.0,)
+    assert extreme_influence(series, direction="min", k=1).dropped_values == (-9.0,)
+
+
+def test_a_single_day_can_own_the_whole_mean() -> None:
+    series = pd.Series([0.0] * 99 + [100.0], index=_index(100))
+    result = extreme_influence(series, statistic="mean", k=1)
+    assert result.full == pytest.approx(1.0)
+    assert result.reduced == pytest.approx(0.0)
+    assert result.relative == pytest.approx(-1.0)
+
+
+def test_extreme_influence_accepts_a_callable() -> None:
+    series = pd.Series([1.0, 2.0, 3.0, 40.0], index=_index(4))
+    result = extreme_influence(series, statistic=lambda s: float(s.max()), k=1)
+    assert result.full == pytest.approx(40.0)
+    assert result.reduced == pytest.approx(3.0)
+    assert result.statistic in {"<lambda>", "custom"}
+
+
+def test_extreme_influence_needs_a_usable_remainder() -> None:
+    series = pd.Series([1.0, 2.0, 3.0, 4.0], index=_index(4))
+    assert np.isnan(extreme_influence(series, k=2).full)
+    assert np.isnan(extreme_influence(series, k=0).full)
+    assert extreme_influence(series, k=1).n_obs == 4
+
+
+def test_extreme_influence_relative_is_nan_on_a_zero_statistic() -> None:
+    series = pd.Series([-1.0, 0.0, 1.0, 0.0, 0.0], index=_index(5))
+    result = extreme_influence(series, statistic="sum", k=1)
+    assert result.full == pytest.approx(0.0)
+    assert np.isnan(result.relative)
+
+
+def test_extreme_influence_validates_inputs() -> None:
+    series = pd.Series([1.0, 2.0, 3.0, 4.0, 5.0], index=_index(5))
+    with pytest.raises(ValueError, match="unknown statistic"):
+        extreme_influence(series, statistic="median")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unknown direction"):
+        extreme_influence(series, direction="both")  # type: ignore[arg-type]
+
+
+def test_duplicate_index_labels_drop_exactly_k() -> None:
+    """Positional deletion, so a repeated date cannot silently remove extra rows."""
+    index = pd.DatetimeIndex(["2024-01-01"] * 6)
+    series = pd.Series([1.0, 2.0, 3.0, 4.0, 5.0, 99.0], index=index)
+    result = extreme_influence(series, statistic="sum", k=1)
+    assert result.full == pytest.approx(114.0)
+    assert result.reduced == pytest.approx(15.0)
 
 
 # ------------------------------------------------------------------ cross-section

@@ -23,11 +23,25 @@ worst three days, so its standard error is enormous; a 99% VaR from a sample tha
 happens to exclude every stress episode is not a tail measurement at all. Read
 ``n_obs`` and ``n_tail`` on every result, and use the stress-window slicing to look
 at the episodes directly rather than trusting a quantile to have captured them.
+
+Concentration and influence
+---------------------------
+:func:`top_k_concentration` and :func:`extreme_influence` answer a different question
+from VaR: not *how bad is the tail* but *how much of this number is one day's doing*.
+They are the practical form of the fat-tail warning — a mean built from a series where
+the top ten days supply half the total is describing an average day that never
+happened. Both are exact arithmetic on the sample with no distributional assumption,
+so unlike a tail quantile they are as reliable as the data itself.
+
+Note that :func:`top_k_concentration` is the one function here that is **not** in
+returns orientation: it apportions a total across days and therefore requires
+non-negative contributions. See its docstring.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -38,18 +52,32 @@ from ..constants import DEFAULT_TAIL_LEVELS, MIN_OBS_FOR_STATISTIC
 from .base import ResultMixin, as_timestamp, finite
 
 __all__ = [
+    "ExtremeInfluence",
     "PeriodSlices",
     "TailRisk",
+    "TopKConcentration",
     "WorstWindow",
+    "extreme_influence",
     "historical_cvar",
     "historical_var",
     "slice_periods",
     "tail_risk",
     "tail_table",
+    "top_k_concentration",
+    "top_k_table",
     "worst_windows",
 ]
 
 WorstDirection = Literal["min", "max"]
+
+#: Which end of the sample :func:`extreme_influence` deletes.
+ExtremeDirection = Literal["abs", "max", "min"]
+
+#: Named statistics accepted by :func:`extreme_influence`.
+StatisticName = Literal["mean", "std", "sum"]
+
+#: Default ``k`` values tabulated by :func:`top_k_table`.
+DEFAULT_TOP_K = (1, 5, 10, 20)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +156,107 @@ class PeriodSlices(ResultMixin):
     during: tuple[pd.Timestamp, pd.Timestamp]
     post: tuple[pd.Timestamp, pd.Timestamp]
     pad_days: int
+
+
+@dataclass(frozen=True, slots=True)
+class TopKConcentration(ResultMixin):
+    """How much of a total was supplied by its largest few contributions.
+
+    Attributes
+    ----------
+    k
+        Number of largest observations aggregated. Clamped to ``n_obs``, so compare
+        it against ``k`` as requested if you passed a large value.
+    n_obs
+        Finite observations used.
+    share
+        ``top_total / total``, in ``[0, 1]``. The fraction of the whole that the top
+        ``k`` days account for.
+    expected_share
+        ``k / n_obs`` — the share those days would hold if every day contributed
+        equally. The reference point ``share`` should be read against.
+    ratio
+        ``share / expected_share``. **The headline number.** 1.0 means the top days
+        are unremarkable; 10.0 means they carry ten times their equal share.
+    total, top_total
+        Denominator and numerator of ``share``, in the input's units.
+    dates
+        Index labels of the top ``k`` observations, largest first.
+    units
+        Free-text label for the input's units, echoed for display.
+
+    Notes
+    -----
+    Every field is ``NaN`` (and ``dates`` empty) unless the series is non-negative
+    with a strictly positive total. A share of a total is only meaningful when the
+    parts cannot cancel: with signs mixed, a "share" can exceed 1 or go negative and
+    means nothing. Pass a series of daily contributions — log growth, accrual, volume
+    — not a series of returns that can go either way.
+    """
+
+    k: int
+    n_obs: int
+    share: float
+    expected_share: float
+    ratio: float
+    total: float
+    top_total: float
+    dates: tuple[pd.Timestamp, ...]
+    units: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ExtremeInfluence(ResultMixin):
+    """How much a statistic depends on its most extreme observations.
+
+    Attributes
+    ----------
+    statistic
+        Name of the statistic recomputed.
+    k
+        Number of observations deleted.
+    direction
+        Which extreme was deleted: ``"abs"`` largest by magnitude, ``"max"`` largest
+        signed, ``"min"`` smallest signed.
+    n_obs
+        Finite observations in the full sample.
+    full
+        The statistic on the whole sample.
+    reduced
+        The statistic with the ``k`` extreme observations removed.
+    delta
+        ``reduced - full``, in the input's units.
+    relative
+        ``delta / abs(full)``. **The headline number.** ``-0.42`` means deleting
+        those observations cuts the statistic by 42%, so 42% of it was their doing.
+        ``NaN`` when ``full`` is zero or non-finite.
+    dropped_dates, dropped_values
+        What was deleted, most extreme first. Go and look at these dates.
+    units
+        Free-text label for the input's units, echoed for display.
+
+    Notes
+    -----
+    This is a jackknife restricted to the tail rather than averaged over every
+    leave-one-out sample. The average is not the question — a fat-tailed series has a
+    tiny influence for almost every point and an enormous one for a handful, and it is
+    the handful that decides whether the number can be quoted.
+
+    A large ``relative`` is not an error. It is the finding: the statistic is a
+    description of those specific days, not of the series.
+    """
+
+    statistic: str
+    k: int
+    direction: str
+    n_obs: int
+    full: float
+    reduced: float
+    delta: float
+    relative: float
+    dropped_dates: tuple[pd.Timestamp, ...]
+    dropped_values: tuple[float, ...]
+    units: str = ""
 
 
 def historical_var(series: pd.Series[float], *, level: float = 0.95) -> float:
@@ -279,6 +408,300 @@ def tail_table(
     if not rows:
         return pd.DataFrame()
     return pd.DataFrame(rows).set_index("level")
+
+
+def _empty_concentration(k: int, n: int, units: str) -> TopKConcentration:
+    nan = float("nan")
+    return TopKConcentration(
+        k=int(k),
+        n_obs=n,
+        share=nan,
+        expected_share=nan,
+        ratio=nan,
+        total=nan,
+        top_total=nan,
+        dates=(),
+        units=units,
+    )
+
+
+def top_k_concentration(
+    series: pd.Series[float],
+    *,
+    k: int = 10,
+    units: str = "",
+) -> TopKConcentration:
+    """What share of a total came from its largest ``k`` contributions.
+
+    Formula
+    -------
+    With ``x`` sorted descending and ``n`` finite observations::
+
+        share          = sum(x[:k]) / sum(x)
+        expected_share = k / n
+        ratio          = share / expected_share
+
+    Parameters
+    ----------
+    series
+        Daily **contributions to a total**, all non-negative — daily log growth of a
+        NAV index, daily accrual, traded volume. Not a returns series.
+    k
+        Number of largest observations to aggregate. Clamped to the sample size.
+    units
+        Free-text unit label carried onto the result.
+
+    Returns
+    -------
+    TopKConcentration
+        All fields ``NaN`` when the series has fewer than three finite observations,
+        when ``k < 1``, when any observation is negative, or when the total is not
+        strictly positive.
+
+    Interpretation
+    --------------
+    ``ratio`` is the number to read. On a series whose days are interchangeable it
+    sits near 1. On a fat-tailed series it does not, and the distance is a direct
+    measure of how much the *mean* of that series is a fiction: if ten days out of
+    900 supply half the total, the "average day" describes nothing that happened.
+
+    This is the assumption-free version of the question ``excess_kurtosis`` answers
+    badly. It is exact arithmetic on the observed sample, so unlike a moment estimate
+    it does not degrade as the tail gets fatter.
+
+    Failure modes
+    -------------
+    In-sample and period-dependent, like everything else here: the answer is about
+    the window you passed, and a window that excludes the interesting days will report
+    that nothing interesting happened. It says nothing about whether the concentration
+    will persist.
+
+    Requiring non-negativity is a real restriction, not a formality. On a series with
+    mixed signs the parts cancel, the denominator can approach zero, and ``share``
+    becomes unbounded and meaningless — so ``NaN`` is returned rather than a number.
+
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> flat = pd.Series([1.0] * 100)
+    >>> round(top_k_concentration(flat, k=10).ratio, 3)
+    1.0
+    >>> spiky = pd.Series([0.0] * 99 + [1.0])
+    >>> c = top_k_concentration(spiky, k=1)
+    >>> c.share, round(c.ratio, 1)
+    (1.0, 100.0)
+    """
+    clean = finite(series)
+    n = len(clean)
+    if n < MIN_OBS_FOR_STATISTIC or int(k) < 1:
+        return _empty_concentration(k, n, units)
+    if bool((clean < 0.0).any()):
+        return _empty_concentration(k, n, units)
+
+    total = float(clean.sum())
+    if not total > 0.0:
+        return _empty_concentration(k, n, units)
+
+    k_eff = min(int(k), n)
+    top = clean.nlargest(k_eff)
+    top_total = float(top.sum())
+    share = top_total / total
+    expected_share = k_eff / n
+    dates = tuple(ts for ts in (as_timestamp(label) for label in top.index) if ts is not None)
+    return TopKConcentration(
+        k=k_eff,
+        n_obs=n,
+        share=share,
+        expected_share=expected_share,
+        ratio=share / expected_share,
+        total=total,
+        top_total=top_total,
+        dates=dates,
+        units=units,
+    )
+
+
+def top_k_table(
+    series: pd.Series[float],
+    *,
+    ks: tuple[int, ...] = DEFAULT_TOP_K,
+    units: str = "",
+) -> pd.DataFrame:
+    """Concentration at several ``k`` values as a tidy frame.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Indexed by ``k`` with columns ``n_obs``, ``share``, ``expected_share``,
+        ``ratio``, ``total``, ``top_total``, ``units``. ``dates`` is omitted; call
+        :func:`top_k_concentration` for the one ``k`` you care about to get it.
+
+    Notes
+    -----
+    Read down the ``share`` column rather than at any single row. A share that climbs
+    steeply for the first few ``k`` and then flattens is the signature worth acting
+    on — it says the total has a small number of authors.
+    """
+    rows: list[dict[str, object]] = []
+    for k in ks:
+        result = top_k_concentration(series, k=k, units=units)
+        rows.append(
+            {
+                "k": result.k,
+                "n_obs": result.n_obs,
+                "share": result.share,
+                "expected_share": result.expected_share,
+                "ratio": result.ratio,
+                "total": result.total,
+                "top_total": result.top_total,
+                "units": result.units,
+            }
+        )
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows).set_index("k")
+
+
+def _named_statistic(name: StatisticName) -> Callable[[pd.Series[float]], float]:
+    if name == "mean":
+        return lambda s: float(s.mean())
+    if name == "std":
+        return lambda s: float(s.std(ddof=1))
+    if name == "sum":
+        return lambda s: float(s.sum())
+    raise ValueError(f"unknown statistic {name!r}; expected 'mean', 'std' or 'sum'")
+
+
+def extreme_influence(
+    series: pd.Series[float],
+    *,
+    statistic: StatisticName | Callable[[pd.Series[float]], float] = "mean",
+    k: int = 1,
+    direction: ExtremeDirection = "abs",
+    units: str = "",
+) -> ExtremeInfluence:
+    """Recompute a statistic with the ``k`` most extreme observations deleted.
+
+    Formula
+    -------
+    With ``S`` the statistic and ``x_(k)`` the ``k`` most extreme observations::
+
+        full     = S(x)
+        reduced  = S(x with x_(k) removed)
+        relative = (reduced - full) / abs(full)
+
+    Parameters
+    ----------
+    series
+        Daily series. Any orientation; nothing here assumes a sign convention.
+    statistic
+        ``"mean"``, ``"std"`` (sample, ``ddof=1``) or ``"sum"``, or any callable
+        taking a ``pd.Series`` and returning a float.
+    k
+        Number of observations to delete. Must leave at least three behind.
+    direction
+        ``"abs"``
+            Delete the largest by magnitude. The default, and what you want for a
+            two-sided series such as daily rate changes.
+        ``"max"`` / ``"min"``
+            Delete the largest / smallest signed values. Use when only one side is
+            the concern.
+    units
+        Free-text unit label carried onto the result.
+
+    Returns
+    -------
+    ExtremeInfluence
+        Numeric fields ``NaN`` when ``k < 1`` or when fewer than three observations
+        would remain — the point of the exercise is to compare two usable samples.
+
+    Interpretation
+    --------------
+    ``relative`` is the number to read, and it is best stated as a sentence: a
+    ``relative`` of ``-0.42`` on ``statistic="std"`` with ``k=1`` means *42% of this
+    pool's rate volatility is one day*. Whether that invalidates the number is a
+    judgement, but it should be a conscious one, and without this you would never be
+    prompted to make it.
+
+    A useful pairing is ``k=1`` against ``k=5``. If ``k=1`` already moves the
+    statistic a long way, the number rests on a single date that you can go and check
+    against the quality report — it may simply be a data artifact, in which case
+    ``PoolStats.without_outliers()`` is the better tool.
+
+    Failure modes
+    -------------
+    Deleting observations always shrinks a dispersion statistic somewhat, so a small
+    negative ``relative`` on ``"std"`` is expected rather than informative; roughly
+    ``k / n`` is the scale of what deletion alone buys you. Read the magnitude, not
+    the sign.
+
+    This measures sensitivity within the sample you have. It cannot tell you about a
+    large day that has not happened yet, and a series with no extremes yet will look
+    reassuringly robust for exactly that reason.
+
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> s = pd.Series([0.0] * 99 + [100.0])
+    >>> r = extreme_influence(s, statistic="mean", k=1)
+    >>> r.full, round(r.reduced, 6), round(r.relative, 3)
+    (1.0, 0.0, -1.0)
+    """
+    fn = _named_statistic(statistic) if isinstance(statistic, str) else statistic
+    name = statistic if isinstance(statistic, str) else getattr(fn, "__name__", "custom")
+
+    clean = finite(series)
+    n = len(clean)
+    nan = float("nan")
+    k_int = int(k)
+    if k_int < 1 or n - k_int < MIN_OBS_FOR_STATISTIC:
+        return ExtremeInfluence(
+            statistic=str(name),
+            k=k_int,
+            direction=direction,
+            n_obs=n,
+            full=nan,
+            reduced=nan,
+            delta=nan,
+            relative=nan,
+            dropped_dates=(),
+            dropped_values=(),
+            units=units,
+        )
+
+    if direction == "abs":
+        key = clean.abs()
+    elif direction in {"max", "min"}:
+        key = clean
+    else:
+        raise ValueError(f"unknown direction {direction!r}; expected 'abs', 'max' or 'min'")
+
+    # Positional selection rather than label-based ``drop``: a duplicated index label
+    # would otherwise delete more rows than ``k``, silently.
+    order = np.argsort(key.to_numpy(), kind="stable")
+    picked = order[:k_int] if direction == "min" else order[::-1][:k_int]
+    mask = np.ones(n, dtype=bool)
+    mask[picked] = False
+
+    dropped = clean.iloc[picked]
+    full = float(fn(clean))
+    reduced = float(fn(clean.iloc[mask]))
+    delta = reduced - full
+    relative = delta / abs(full) if np.isfinite(full) and full != 0.0 else nan
+    dates = tuple(ts for ts in (as_timestamp(label) for label in dropped.index) if ts is not None)
+    return ExtremeInfluence(
+        statistic=str(name),
+        k=k_int,
+        direction=direction,
+        n_obs=n,
+        full=full,
+        reduced=reduced,
+        delta=delta,
+        relative=float(relative),
+        dropped_dates=dates,
+        dropped_values=tuple(float(v) for v in dropped.to_numpy()),
+        units=units,
+    )
 
 
 def worst_windows(

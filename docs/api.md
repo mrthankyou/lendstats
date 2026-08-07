@@ -1430,6 +1430,10 @@ Historical VaR/CVaR, worst windows, stress slicing.
 
 ### Functions
 
+#### `extreme_influence(series: 'pd.Series[float]', *, statistic: 'StatisticName | Callable[[pd.Series[float]], float]' = 'mean', k: 'int' = 1, direction: 'ExtremeDirection' = 'abs', units: 'str' = '') -> 'ExtremeInfluence'`
+
+Recompute a statistic with the ``k`` most extreme observations deleted.
+
 #### `historical_cvar(series: 'pd.Series[float]', *, level: 'float' = 0.95) -> 'float'`
 
 Non-parametric Conditional VaR (expected shortfall), returns orientation.
@@ -1450,11 +1454,37 @@ VaR, CVaR and worst observation of a series, with tail counts attached.
 
 VaR/CVaR at several confidence levels as a tidy frame.
 
+#### `top_k_concentration(series: 'pd.Series[float]', *, k: 'int' = 10, units: 'str' = '') -> 'TopKConcentration'`
+
+What share of a total came from its largest ``k`` contributions.
+
+#### `top_k_table(series: 'pd.Series[float]', *, ks: 'tuple[int, ...]' = (1, 5, 10, 20), units: 'str' = '') -> 'pd.DataFrame'`
+
+Concentration at several ``k`` values as a tidy frame.
+
 #### `worst_windows(series: 'pd.Series[float]', *, window: 'int', n: 'int' = 5, aggregate: "Literal['sum', 'mean', 'change']" = 'change', direction: 'WorstDirection' = 'min', non_overlapping: 'bool' = True) -> 'pd.DataFrame'`
 
 The ``n`` worst rolling windows in a series, with dates attached.
 
 ### Classes
+
+#### `class ExtremeInfluence(statistic: 'str', k: 'int', direction: 'str', n_obs: 'int', full: 'float', reduced: 'float', delta: 'float', relative: 'float', dropped_dates: 'tuple[pd.Timestamp, ...]', dropped_values: 'tuple[float, ...]', units: 'str' = '') -> None`
+
+How much a statistic depends on its most extreme observations.
+
+| field | type | default |
+|---|---|---|
+| `statistic` | `str` | `—` |
+| `k` | `int` | `—` |
+| `direction` | `str` | `—` |
+| `n_obs` | `int` | `—` |
+| `full` | `float` | `—` |
+| `reduced` | `float` | `—` |
+| `delta` | `float` | `—` |
+| `relative` | `float` | `—` |
+| `dropped_dates` | `tuple[pd.Timestamp, ...]` | `—` |
+| `dropped_values` | `tuple[float, ...]` | `—` |
+| `units` | `str` | `''` |
 
 #### `class PeriodSlices(key: 'str', label: 'str', pre: 'tuple[pd.Timestamp, pd.Timestamp]', during: 'tuple[pd.Timestamp, pd.Timestamp]', post: 'tuple[pd.Timestamp, pd.Timestamp]', pad_days: 'int') -> None`
 
@@ -1483,6 +1513,22 @@ Historical VaR and CVaR of a series, in returns orientation.
 | `n_obs` | `int` | `—` |
 | `n_tail` | `int` | `—` |
 | `units` | `str` | `'decimal'` |
+
+#### `class TopKConcentration(k: 'int', n_obs: 'int', share: 'float', expected_share: 'float', ratio: 'float', total: 'float', top_total: 'float', dates: 'tuple[pd.Timestamp, ...]', units: 'str' = '') -> None`
+
+How much of a total was supplied by its largest few contributions.
+
+| field | type | default |
+|---|---|---|
+| `k` | `int` | `—` |
+| `n_obs` | `int` | `—` |
+| `share` | `float` | `—` |
+| `expected_share` | `float` | `—` |
+| `ratio` | `float` | `—` |
+| `total` | `float` | `—` |
+| `top_total` | `float` | `—` |
+| `dates` | `tuple[pd.Timestamp, ...]` | `—` |
+| `units` | `str` | `''` |
 
 #### `class WorstWindow(start: 'pd.Timestamp', end: 'pd.Timestamp', value: 'float', rank: 'int') -> None`
 
