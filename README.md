@@ -204,11 +204,19 @@ Each protocol below was then **run through `lendstats` end to end against a live
 pool** and produced a usable panel. Validated **2026-08-04**, on the largest live
 stablecoin pool with ≥ $1m TVL and ≥ 180 days of history.
 
+The **`utilisation ↔ APY`** column below is a fidelity check on the reconstruction,
+not a score for the protocol. It is the Pearson correlation between the pool's
+reconstructed utilisation (`borrows / (net TVL + borrows)`) and its quoted base APY.
+Every protocol sets the supply rate as a rising function of utilisation, so if the
+reconstruction really describes the pool you configured, the two must move together.
+A weak number means the series is describing *something other than that pool* — read
+the [column note](#reading-the-utilisation--apy-column) under the tables.
+
 ### Single-reserve — utilisation closely tracks the pool
 
 One shared reserve per asset per chain, so `reserve_model: single`.
 
-| Protocol | `protocol_slug` | Validated on | u↔APY corr |
+| Protocol | `protocol_slug` | Validated on | utilisation ↔ APY |
 |---|---|---|---|
 | SparkLend | `sparklend` | Ethereum / USDS | 0.76 |
 | Venus (core pool) | `venus-core-pool` | Binance / USDT | 0.70 |
@@ -225,18 +233,29 @@ One shared reserve per asset per chain, so `reserve_model: single`.
 Per-market vaults, so `reserve_model: isolated`, and every utilisation number is
 flagged `is_approximation: true`. See [limitation 1](#1-utilisation-is-protocol--chain--asset-not-per-pool).
 
-| Protocol | `protocol_slug` | Validated on | u↔APY corr |
+| Protocol | `protocol_slug` | Validated on | utilisation ↔ APY |
 |---|---|---|---|
 | Curve LlamaLend | `curve-llamalend` | Ethereum / crvUSD | 0.53 |
 | Morpho Blue | `morpho-blue` | Base / USDC | 0.23 |
 | Euler v2 | `euler-v2` | Ethereum / USDC | 0.05 |
 
-**On that last column.** Every protocol sets its supply rate as an increasing function
-of utilisation, so a correctly measured pool should show a strongly positive
-correlation. It is reported as *evidence*, not as a classifier: the two groups
-**overlap** (single spans 0.43–0.76, isolated 0.05–0.53), and Curve LlamaLend's
-aggregate happens to track its pools better than Morpho's or Euler's does. Read it
-per protocol, alongside `granularity` and the quality report.
+#### Reading the utilisation ↔ APY column
+
+A **low value is not a criticism of the protocol.** Euler v2's 0.05 does not mean
+Euler is poorly run; it means `lendstats` cannot see Euler's individual vaults
+through the free API, so the series it reconstructs is a protocol-wide aggregate that
+barely tracks the one vault you configured. That is precisely what
+`is_approximation: true` exists to tell you.
+
+It is reported as *evidence*, not as a classifier. The two groups **overlap** — single
+spans 0.43–0.76, isolated 0.05–0.53 — and Curve LlamaLend's aggregate happens to track
+its pools better than Morpho's or Euler's does. So read it per protocol, alongside
+`granularity` and the quality report, rather than as a threshold.
+
+Practically: the higher the number, the more weight the utilisation family
+(`time_above`, `spike_recovery`, utilisation percentiles) can carry for that protocol.
+Yield, liquidity and quality metrics are unaffected either way — they come from the
+per-pool yields chart and are always pool-level.
 
 ### Watch the chain spelling
 
